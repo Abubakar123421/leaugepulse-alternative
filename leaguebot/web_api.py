@@ -39,7 +39,7 @@ def display_status(row):
 def wire(value):
     """Snowflakes must be strings: JavaScript cannot represent Discord IDs exactly."""
     if isinstance(value, dict):
-        return {k: str(v) if (k.endswith('_id') or k in {'guild_id', 'user_id'}) and v is not None else wire(v) for k, v in value.items()}
+        return {k: str(v) if (k.endswith('_id') or k.endswith('_by')) and v is not None else wire(v) for k, v in value.items()}
     if isinstance(value, list):
         return [wire(v) for v in value]
     return value

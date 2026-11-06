@@ -94,13 +94,16 @@ async def test_discord_database_updates_produce_private_and_public_notifications
     _, _, db, _ = site
     now = iso_now()
     mid = await db.execute("INSERT INTO matchups (guild_id,season,week,external_key,away_team,home_team,away_user_id,home_user_id,created_at,updated_at) VALUES (1,'1',1,'test','Away','Home',10,20,?,?)", (now, now))
-    await db.execute("UPDATE matchups SET status='result_pending' WHERE id=?", (mid,))
+    await db.execute("UPDATE matchups SET status='result_pending',proposed_by=?,result_submitted_by=? WHERE id=?",
+        (123456789123456789, 987654321987654321, mid))
     await db.audit(1, 99, 'private_secret', details={'secret': 'must-not-leak'})
     await db.execute('INSERT INTO web_leagues VALUES (1,1)')
     public = await (await call(site, '/v1/servers/1/snapshot', actor=0)).json()
     assert public['events'] == [] and 'audit' not in public and 'deliveries' not in public
     owner = await (await call(site, '/v1/servers/1/snapshot')).json()
     assert len(owner['events']) == 1 and owner['unread'] == 1
+    assert owner['matchups'][0]['proposed_by'] == '123456789123456789'
+    assert owner['matchups'][0]['result_submitted_by'] == '987654321987654321'
     assert (await call(site, '/v1/servers/1/read-notifications', data={})).status == 200
     assert (await (await call(site, '/v1/servers/1/snapshot')).json())['unread'] == 0
     await db.execute("UPDATE matchups SET status='scheduled' WHERE id=?", (mid,))
@@ -154,7 +157,17 @@ def test_five_server_limit_snowflakes_and_states(monkeypatch):
     monkeypatch.setenv('WEB_GUILD_IDS', '1,2,3,4,5,6')
     with pytest.raises(ValueError, match='five'):
         WebsiteAPI(SimpleNamespace(db=None))
-    assert wire({'user_id': 123456789123456789})['user_id'] == '123456789123456789'
+    ids = wire({'user_id': 123456789123456789, 'matchups': [{
+        'proposed_by': 123456789123456789,
+        'result_submitted_by': 987654321987654321,
+        'away_score': 21,
+    }]})
+    assert ids['user_id'] == '123456789123456789'
+    assert ids['matchups'][0] == {
+        'proposed_by': '123456789123456789',
+        'result_submitted_by': '987654321987654321',
+        'away_score': 21,
+    }
     assert display_status({'status': 'complete', 'deadline_at': '2020-01-01T00:00:00+00:00'}) == 'Completed'
     assert display_status({'status': 'waiting', 'deadline_at': '2020-01-01T00:00:00+00:00'}) == 'Overdue'
     assert display_status({'status': 'scheduled'}) == 'Scheduled'
