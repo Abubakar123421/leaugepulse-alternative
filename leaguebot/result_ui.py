@@ -6,6 +6,7 @@ import discord
 
 from .checks import is_commissioner
 from .db import Database
+from .guild_health import AUDIT_CHANNEL_MISSING
 from .helpers import FINAL_STATUSES, iso_now
 from .progression import record_matchup_progress
 from .team_emojis import team_label
@@ -76,7 +77,7 @@ class ResultSubmissionModal(discord.ui.Modal, title="Submit Final Score"):
         audit_channel = _audit_channel(interaction.client, matchup, settings)
         if audit_channel is None:
             await interaction.edit_original_response(
-                content="The commissioner audit channel is not configured. Ask an admin to rerun `/setup`."
+                content=AUDIT_CHANNEL_MISSING
             )
             return
 
@@ -257,14 +258,25 @@ class MatchupScoreSubmissionView(discord.ui.View):
         *,
         disabled: bool = False,
         schedule_disabled: bool = False,
+        away_team: str | None = None,
+        home_team: str | None = None,
+        force_disabled: bool = False,
     ):
         super().__init__(timeout=None)
+        from .force_win_ui import MatchupForceWinButton
         from .schedule_ui import MatchupMarkScheduledButton
 
         self.add_item(
             MatchupMarkScheduledButton(matchup_id, disabled=schedule_disabled)
         )
         self.add_item(MatchupSubmitScoreButton(matchup_id, disabled=disabled))
+        if away_team and home_team:
+            self.add_item(MatchupForceWinButton(
+                "away", matchup_id, team=away_team, disabled=force_disabled
+            ))
+            self.add_item(MatchupForceWinButton(
+                "home", matchup_id, team=home_team, disabled=force_disabled
+            ))
 
 
 class OpponentResultDecisionButton(
@@ -929,7 +941,7 @@ async def submit_result_from_message(
     """Submit a reaction-prompt result through the same review flow as the modal."""
     audit_channel = _audit_channel(client, matchup, settings)
     if audit_channel is None:
-        return False, "The commissioner audit channel is missing. Run `/setup`."
+        return False, AUDIT_CHANNEL_MISSING
     if matchup["status"] in FINAL_STATUSES:
         return False, "This matchup is already final."
 

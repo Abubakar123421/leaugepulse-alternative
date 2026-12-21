@@ -26,6 +26,10 @@ Map the server’s existing channels:
 
 Run `/destinations` to verify the routing. Any mapping can be changed later by rerunning its setter. Weekly matchup categories are automatic and have no permanent destination.
 
+Then run `/serverhealth`. It checks bot permissions (Manage Channels and Manage Roles are required for weekly channels), role order, the audit/score/announcement channels, rosters, fixtures and the current week's channels, and says exactly how to fix each ❌.
+
+**New server?** Nothing carries over from the old server. Repeat this whole section there: give the bot role the permissions, drag it above every team role, run `/setup`, map the channels (at minimum `/setauditchannel` for score approvals), import rosters and fixtures, then `/serverhealth` and `/week`.
+
 ## Madden season onboarding
 
 1. `/importrosters csv_file:<file>` with either `madden_team_rosters.csv` or a raw player export such as `MAD27_players.csv`; review and confirm. Both formats are detected automatically by the same command. Raw exports exclude unassigned free agents and retirees; invalid assigned-player rows still block the entire import.
@@ -54,6 +58,8 @@ If a Game of the Week picker appears empty, enter the `week` option first; the m
 - `/team-release` safely removes an owner, reopens eligible unfinished games, and preserves history.
 
 ## Results
+
+Each card also has **Force Win: <Away>** and **Force Win: <Home>** buttons. An owner can request a force win only for their own team: the card shows the pending request, the force buttons lock, and commissioner audit gets a role ping with persistent **Approve Force Win / Deny** buttons. Approval finalizes the result exactly like a dashboard force win; denial reopens the buttons. A Commissioner/Admin clicking a card button confirms and applies the force win immediately.
 
 Either assigned owner or a Commissioner/Admin presses **Game Complete / Submit Score**, enters the two team-labeled scores, and sends the result to commissioner audit. Commissioners can **Approve**, **Edit Score**, or **Reject**. Approval posts the official result once, updates records/history/XP, and locks the matchup channel.
 
@@ -88,6 +94,8 @@ This removes the active season's rosters, fixtures, owners, claims, result workf
 
 ## Troubleshooting
 
+- `403 Forbidden (50013) Missing Permissions` when creating week channels: run `/serverhealth`, turn on the listed permissions for the bot role, drag it above team roles, then `/week`.
+- “The commissioner audit channel isn't set”: run `/setauditchannel` in this server.
 - Missing slash commands: restart and confirm `applications.commands` was included in the invite.
 - Role failures: move the bot role above team roles, then `/syncmemberroles`.
 - Destination failures: rerun the relevant setter and ensure View Channel, Send Messages, and Embed Links.

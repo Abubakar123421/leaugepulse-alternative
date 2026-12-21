@@ -15,6 +15,8 @@ The bot uses prepared CSV snapshots; it does not connect directly to NeonSportz.
 
 Matchup cards are not pinned. Once the owners agree on a game time, either owner or a Commissioner/Admin marks it **SCHEDULED**, which stops reminders without closing the channel. Either owner or a Commissioner/Admin can submit both final scores from the card—no matchup IDs or slash commands are required. Commissioner audit receives an **Approve / Edit Score / Reject** review card. Approval finalizes standings and history, posts the official result once, and locks/renames the matchup channel.
 
+Each card also has **Force Win: <Away>** and **Force Win: <Home>** buttons. An owner can request a force win only for their own team: the card shows the pending request, the force buttons lock, and commissioner audit gets a role ping with persistent **Approve Force Win / Deny** buttons. Approval finalizes the result exactly like a dashboard force win; denial reopens the buttons. A Commissioner/Admin clicking a card button confirms and applies the force win immediately.
+
 ## Permanent destination commands
 
 - `/setannouncementchannel`
@@ -59,6 +61,12 @@ python main.py
 ```
 
 Invite the bot with `bot` and `applications.commands`. Enable Server Members intent. The bot needs View Channels, Send Messages, Embed Links, Attach Files, Read Message History, Manage Messages, Manage Roles, and Manage Channels. Keep its role above all team roles.
+
+Run `/serverhealth` after `/setup` (and whenever something says it is not set up). It lists missing bot permissions, team roles above the bot, unmapped audit/score/announcement channels, missing rosters/fixtures and matchups without channels, each with the exact fix.
+
+### Moving the league to a new Discord server
+
+Settings are per server, so a new server starts empty: invite the bot, give its role the permissions above and drag it above all team roles, then run `/setup` → `/setauditchannel` and `/setscorechannel` (plus the other setters) → `/importrosters` → `/importfixtures` → `/serverhealth` → `/week`.
 
 ## Fresh bot-hosting.net deployment
 

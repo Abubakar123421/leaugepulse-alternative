@@ -4,14 +4,14 @@ import discord
 
 
 CATEGORIES = {
-    "Getting Started": {"setup", "help", "settings", "destinations"},
+    "Getting Started": {"setup", "serverhealth", "help", "settings", "destinations"},
     "Player Registration": {"register", "registerteam", "profile", "roster", "playersearch"},
     "Matchups and Scheduling": {
         "week", "createweek", "profile", "roster", "playersearch", "season-history", "leaderboard"
     },
     "Career and History": {"profile", "leaderboard", "season-history"},
     "Commissioner Commands": {
-        "setup", "settings", "profile-approve", "assign-team", "team-release",
+        "setup", "serverhealth", "settings", "profile-approve", "assign-team", "team-release",
         "importrosters", "importfixtures", "importmembers", "import-schedule", "week", "season-close", "season-test-reset", "season-force-delete",
         "season-cleanup", "announce", "award", "seasonaward", "seasonawards", "gameoftheweek", "weekmvp", "syncteamemojis", "setteamemoji", "backup", "createweek",
         "destinations", "setannouncementchannel",

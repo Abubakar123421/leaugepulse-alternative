@@ -1,17 +1,28 @@
 from __future__ import annotations
 
+import logging
 import re
 from datetime import UTC, datetime, timedelta
 
 import discord
 
-from .availability_ui import create_or_update_case
+from .availability_ui import FORCE_REQUEST_KINDS, create_or_update_case, open_force_request
 from .checks import is_commissioner
 from .db import Database
+from .guild_health import (
+    AUDIT_CHANNEL_MISSING,
+    CHANNEL_CREATION_PERMS,
+    bot_self_overwrite,
+    describe_discord_error,
+    missing_bot_permissions,
+    permission_fix_text,
+)
 from .helpers import FINAL_STATUSES, iso_now, parse_user_datetime, status_label
 from .team_roles import team_role
 from .team_emojis import team_label
 
+
+log = logging.getLogger(__name__)
 
 SCHEDULE = "📅"
 COUNTER = "🔁"
@@ -60,7 +71,7 @@ class MatchupDisputeModal(discord.ui.Modal, title="Report Matchup Dispute"):
         audit = guild.get_channel(settings.get("audit_channel_id") or 0) if guild else None
         if not isinstance(audit, discord.TextChannel):
             await interaction.edit_original_response(
-                content="The commissioner audit channel is not configured."
+                content=AUDIT_CHANNEL_MISSING
             )
             return
         reason = self.reason.value.strip()
@@ -187,6 +198,24 @@ async def matchup_channel_embed(db: Database, matchup, settings: dict, guild: di
             ),
             inline=False,
         )
+    force_request = (
+        await open_force_request(db, matchup["id"])
+        if matchup["status"] not in FINAL_STATUSES else None
+    )
+    if force_request:
+        winner = (
+            matchup["home_team"]
+            if FORCE_REQUEST_KINDS[force_request["kind"]] == "force_home"
+            else matchup["away_team"]
+        )
+        embed.add_field(
+            name="⚖️ Force Win Requested",
+            value=(
+                f"<@{force_request['opened_by']}> requested a force win for "
+                f"**{winner}**. Awaiting commissioner decision."
+            ),
+            inline=False,
+        )
     if matchup["status"] == "scheduled":
         scheduled_value = "📅 **SCHEDULED**"
         if matchup["scheduled_at"]:
@@ -216,6 +245,9 @@ async def create_week_matchup_channels(
         (guild.id, season, week),
     )
     category = guild.get_channel(category_row["category_id"] or 0) if category_row else None
+    missing = missing_bot_permissions(guild, CHANNEL_CREATION_PERMS)
+    if missing:
+        return 0, [f"Could not create the Week {week} channels. " + permission_fix_text(guild, missing)]
     if not isinstance(category, discord.CategoryChannel):
         try:
             category = await guild.create_category(
@@ -223,7 +255,8 @@ async def create_week_matchup_channels(
                 reason=f"Season {season} Week {week} matchup category",
             )
         except (discord.Forbidden, discord.HTTPException) as exc:
-            return 0, [f"Could not create the Week {week} category: {exc}"]
+            log.warning("Week %s category creation failed in guild %s: %s", week, guild.id, exc)
+            return 0, [f"Could not create the Week {week} category. {describe_discord_error(guild, exc)}"]
     await db.execute(
         """INSERT INTO week_categories (guild_id,season,week,category_id,created_at)
            VALUES (?,?,?,?,?) ON CONFLICT(guild_id,season,week)
@@ -255,12 +288,9 @@ async def create_week_matchup_channels(
                         read_message_history=True,
                         attach_files=True,
                     )
-            if guild.me:
-                overwrites[guild.me] = discord.PermissionOverwrite(
-                    view_channel=True, send_messages=True, add_reactions=True,
-                    manage_messages=True, manage_channels=True, read_message_history=True,
-                    attach_files=True, embed_links=True,
-                )
+            self_overwrite = bot_self_overwrite(guild)
+            if guild.me and self_overwrite:
+                overwrites[guild.me] = self_overwrite
             try:
                 channel = await guild.create_text_channel(
                     _channel_name(matchup["away_team"], matchup["home_team"]),
@@ -275,7 +305,14 @@ async def create_week_matchup_channels(
                     (channel.id, iso_now(), matchup["id"]),
                 )
             except (discord.Forbidden, discord.HTTPException) as exc:
-                errors.append(f"{matchup['away_team']} @ {matchup['home_team']}: {exc}")
+                log.warning("Matchup %s channel creation failed: %s", matchup["id"], exc)
+                errors.append(
+                    f"{matchup['away_team']} @ {matchup['home_team']}: "
+                    f"{describe_discord_error(guild, exc)}"
+                )
+                if isinstance(exc, discord.Forbidden):
+                    # Every remaining channel would fail the same way.
+                    break
                 continue
         current = await db.fetchone("SELECT * FROM matchups WHERE id=?", (matchup["id"],))
         await ensure_matchup_message(channel, db, current, settings)
@@ -296,12 +333,18 @@ async def ensure_matchup_message(
     embed = await matchup_channel_embed(db, matchup, settings, channel.guild)
     score_pending = matchup["status"] in ("result_pending", "issue_reported")
     is_final = matchup["status"] in FINAL_STATUSES
+    force_pending = (
+        not is_final and await open_force_request(db, matchup["id"]) is not None
+    )
     view = MatchupScoreSubmissionView(
         matchup["id"],
         disabled=score_pending or is_final,
         schedule_disabled=(
             matchup["status"] == "scheduled" or score_pending or is_final
         ),
+        away_team=matchup["away_team"],
+        home_team=matchup["home_team"],
+        force_disabled=score_pending or is_final or force_pending,
     )
     if message:
         await message.edit(embed=embed, view=view)
@@ -531,7 +574,7 @@ async def handle_matchup_message(client: discord.Client, db: Database, message: 
             return
         audit = message.guild.get_channel(settings.get("audit_channel_id") or 0)
         if not isinstance(audit, discord.TextChannel):
-            await message.reply("The commissioner audit channel is missing. Run `/setup`.")
+            await message.reply(AUDIT_CHANNEL_MISSING)
             return
         submitted, notice = await submit_result_from_message(
             client,

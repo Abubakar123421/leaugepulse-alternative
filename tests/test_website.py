@@ -197,7 +197,7 @@ def test_all_existing_commands_have_website_schema():
     bot = LeagueBot(Config.from_env(require_token=False))
     register_commands(bot)
     schemas = [WebBridge(bot).command_schema(c) for c in bot.tree.get_commands()]
-    assert len(schemas) == 58
+    assert len(schemas) == 59
     assert {'backup', 'importfixtures', 'season-force-delete', 'requeststream'} <= {s['name'] for s in schemas}
 
 

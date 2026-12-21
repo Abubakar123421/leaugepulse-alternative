@@ -407,6 +407,23 @@ async def create_or_update_case(
     )
 
 
+FORCE_REQUEST_KINDS = {
+    "force_home_request": "force_home",
+    "force_away_request": "force_away",
+}
+
+
+async def open_force_request(db: Database, matchup_id: int):
+    """Return the matchup's pending owner force-win request, if any."""
+    return await db.fetchone(
+        """SELECT * FROM matchup_cases WHERE matchup_id=?
+           AND kind IN ('force_home_request','force_away_request')
+           AND status IN ('open','processing')
+           ORDER BY id DESC LIMIT 1""",
+        (matchup_id,),
+    )
+
+
 async def latest_open_case(db: Database, matchup_id: int):
     return await db.fetchone(
         """SELECT * FROM matchup_cases WHERE matchup_id=? AND status IN ('open','processing')

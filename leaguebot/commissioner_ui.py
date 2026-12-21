@@ -369,34 +369,14 @@ class OutcomeConfirmationView(discord.ui.View):
                 content="Your Commissioner access was removed.", view=None
             )
             return
-        applied = await apply_commissioner_outcome(
-            self.db, matchup, self.action, interaction.user.id
+        applied = await finalize_commissioner_outcome(
+            interaction, self.db, matchup, self.action
         )
         if not applied:
             await interaction.edit_original_response(
                 content="Another Commissioner already handled this matchup.", view=None
             )
             return
-        await self.db.audit(
-            matchup["guild_id"],
-            interaction.user.id,
-            self.action,
-            target_type="matchup",
-            target_id=str(matchup["id"]),
-        )
-        await send_audit_notice(
-            interaction,
-            matchup,
-            "Commissioner Matchup Decision",
-            outcome_description(matchup, self.action),
-        )
-        await publish_outcome(interaction.client, matchup, self.action)
-        updated = await self.db.fetchone("SELECT * FROM matchups WHERE id=?", (matchup["id"],))
-        from .weekly_content import publish_weekly_recap
-        await publish_weekly_recap(
-            interaction.client, self.db, updated["guild_id"], updated["season"],
-            updated["week"], create=False, regenerate_ai=True,
-        )
         button.disabled = True
         await interaction.edit_original_response(
             content=f"Confirmed: **{outcome_description(matchup, self.action)}**",
@@ -512,6 +492,36 @@ class AdvanceWeekConfirmationView(discord.ui.View):
         if ok:
             button.disabled = True
         await interaction.edit_original_response(content=detail, view=self)
+
+
+async def finalize_commissioner_outcome(
+    interaction: discord.Interaction, db: Database, matchup, action: str
+) -> bool:
+    """Apply a force win / fair sim and publish it everywhere. False if already final."""
+    applied = await apply_commissioner_outcome(db, matchup, action, interaction.user.id)
+    if not applied:
+        return False
+    await db.audit(
+        matchup["guild_id"],
+        interaction.user.id,
+        action,
+        target_type="matchup",
+        target_id=str(matchup["id"]),
+    )
+    await send_audit_notice(
+        interaction,
+        matchup,
+        "Commissioner Matchup Decision",
+        outcome_description(matchup, action),
+    )
+    await publish_outcome(interaction.client, matchup, action)
+    updated = await db.fetchone("SELECT * FROM matchups WHERE id=?", (matchup["id"],))
+    from .weekly_content import publish_weekly_recap
+    await publish_weekly_recap(
+        interaction.client, db, updated["guild_id"], updated["season"],
+        updated["week"], create=False, regenerate_ai=True,
+    )
+    return True
 
 
 async def apply_commissioner_outcome(

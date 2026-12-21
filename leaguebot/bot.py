@@ -28,6 +28,8 @@ from .commissioner_ui import (
 from .ai import AIService, deterministic_rankings
 from .config import Config
 from .db import Database
+from .force_win_ui import ForceWinDecisionButton, MatchupForceWinButton
+from .guild_health import health_embed, health_summary, server_health
 from .help_ui import HelpView
 from .helpers import FINAL_STATUSES, iso_now, next_deadline, status_label, valid_timezone
 from .imports import college_template, parse_schedule_csv
@@ -170,6 +172,8 @@ class LeagueBot(discord.Client):
         self.add_dynamic_items(MatchupDisputeButton)
         self.add_dynamic_items(MatchupSubmitScoreButton)
         self.add_dynamic_items(CommissionerResultActionButton)
+        self.add_dynamic_items(MatchupForceWinButton)
+        self.add_dynamic_items(ForceWinDecisionButton)
         await self.tree.sync()
         self.reminders.start()
         await self.week_rollovers.start()
@@ -376,13 +380,15 @@ def register_commands(bot: LeagueBot) -> None:
         )
         await db.audit(guild.id, interaction.user.id, "setup")
         await interaction.followup.send(
-            f"Setup saved for **{league_name}** without creating permanent channels or "
+            (f"Setup saved for **{league_name}** without creating permanent channels or "
             f"categories. Existing destination mappings preserved: "
             f"**{configured_destinations}/{len(destination_fields)}**. "
             f"Madden team roles created: **{roles_created}**. "
             + (f"Role errors: {len(role_errors)}. " if role_errors else "")
             + "Weekly advancement creates and removes `WEEK X MATCHUPS` categories "
-            "automatically. Use `/destinations` to review permanent channels.",
+            "automatically. Use `/destinations` to review permanent channels.\n\n"
+            + health_summary(await server_health(db, guild))
+        )[:1990],
             ephemeral=True,
         )
 
@@ -621,6 +627,22 @@ def register_commands(bot: LeagueBot) -> None:
         )
         embed.set_footer(text="Every destination is isolated to this Discord server.")
         await interaction.response.send_message(embed=embed, ephemeral=True)
+    @tree.command(
+        name="serverhealth",
+        description="Check bot permissions, channels and data for this server, with fixes.",
+    )
+    async def serverhealth(interaction: discord.Interaction) -> None:
+        if await deny_dm(interaction):
+            return
+        settings = await db.settings(interaction.guild_id)
+        if not await require_commissioner(interaction, settings):
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        checks = await server_health(db, interaction.guild)
+        await interaction.followup.send(
+            embed=health_embed(interaction.guild, checks), ephemeral=True
+        )
+
     @tree.command(name="help", description="Open the interactive league help center.")
     async def help_command(interaction: discord.Interaction) -> None:
         if await deny_dm(interaction):
@@ -2622,7 +2644,11 @@ async def post_staff_message(
         settings.get(destination_field) or settings.get("announcements_channel_id") or 0
     )
     if not isinstance(channel, discord.TextChannel):
-        await interaction.response.send_message("Run `/setup` to configure channels.", ephemeral=True)
+        await interaction.response.send_message(
+            "No channel is set for this post. Map one with `/setannouncementchannel` "
+            "(or the matching `/set...channel` command), then check `/serverhealth`.",
+            ephemeral=True,
+        )
         return
     await channel.send(embed=discord.Embed(title=title, description=body, color=0xFEE75C))
     await db.audit(interaction.guild_id, interaction.user.id, feature, details={"title": title, "body": body if feature == "announcements" else None})

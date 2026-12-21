@@ -7,6 +7,7 @@ import discord
 from .availability_ui import create_or_update_case
 
 from .db import Database
+from .guild_health import AUDIT_CHANNEL_MISSING
 from .helpers import iso_now, utcnow
 
 
@@ -54,7 +55,7 @@ class CommissionerRequestModal(discord.ui.Modal, title="Request Commissioner Hel
         channel = _audit_channel(interaction.client, matchup["guild_id"], settings)
         if channel is None:
             await interaction.edit_original_response(
-                content="The commissioner audit channel is not configured. Ask an admin to rerun `/setup`."
+                content=AUDIT_CHANNEL_MISSING
             )
             return
 
@@ -129,7 +130,7 @@ class IssueReportModal(discord.ui.Modal, title="Report Matchup Issue"):
         channel = _audit_channel(interaction.client, matchup["guild_id"], settings)
         if channel is None:
             await interaction.edit_original_response(
-                content="The commissioner audit channel is not configured. Ask an admin to rerun `/setup`."
+                content=AUDIT_CHANNEL_MISSING
             )
             return
 
