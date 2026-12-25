@@ -59,7 +59,7 @@ If a Game of the Week picker appears empty, enter the `week` option first; the m
 
 ## Results
 
-Each card also has **Force Win: <Away>** and **Force Win: <Home>** buttons. An owner can request a force win only for their own team: the card shows the pending request, the force buttons lock, and commissioner audit gets a role ping with persistent **Approve Force Win / Deny** buttons. Approval finalizes the result exactly like a dashboard force win; denial reopens the buttons. A Commissioner/Admin clicking a card button confirms and applies the force win immediately.
+Each card also has **Force Win: <Away>** and **Force Win: <Home>** buttons. An owner can request a force win only for their own team: the card shows the pending request, the force buttons lock, and commissioner audit gets a role ping with persistent **Approve Force Win / Deny** buttons. Approval finalizes the result exactly like a dashboard force win; denial reopens the buttons. A Commissioner/Admin clicking a card button confirms and applies the force win immediately. Approving or confirming a force win offers an optional final score (the awarded team must have the higher one); leaving it blank finalizes without a score. To add or fix the score afterwards, open `/week`, select the matchup, and press **Set Force Win Score**. Force-win scores appear on the ruling, final-scores post and history, but do not count toward points for/against or point differential.
 
 Either assigned owner or a Commissioner/Admin presses **Game Complete / Submit Score**, enters the two team-labeled scores, and sends the result to commissioner audit. Commissioners can **Approve**, **Edit Score**, or **Reject**. Approval posts the official result once, updates records/history/XP, and locks the matchup channel.
 

@@ -2482,6 +2482,8 @@ def register_commands(bot: LeagueBot) -> None:
                     if game["away_score"] is not None
                     else game["decision_type"].replace("_", " ").title()
                 )
+                if game["away_score"] is not None and game["decision_type"].startswith("force_"):
+                    score += " (Force Win)"
                 lines.append(
                     f"W{game['week']} · {game['away_team']} @ {game['home_team']} · **{score}**"
                 )

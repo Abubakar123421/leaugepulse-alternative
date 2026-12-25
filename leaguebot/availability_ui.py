@@ -557,7 +557,10 @@ async def _resolve_claimed_case(
                 matchup["id"],
             ),
         )
-        await publish_outcome(interaction.client, matchup, outcome)
+        updated = await db.fetchone(
+            "SELECT * FROM matchups WHERE id=?", (matchup["id"],)
+        )
+        await publish_outcome(interaction.client, updated, outcome)
         resolution = f"Concession approved; opponent received the {outcome.replace('_', ' ')}."
     elif action == "dismiss":
         resolution = "Case dismissed with no matchup change."

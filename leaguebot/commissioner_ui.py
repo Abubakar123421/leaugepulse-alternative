@@ -14,6 +14,8 @@ from .progression import record_matchup_progress, reverse_matchup_progress
 from .team_emojis import team_label
 from .result_ui import CommissionerResultConfirmationView
 
+FORCE_WIN_ACTIONS = ("force_away", "force_home")
+
 
 class MatchupSelect(discord.ui.Select):
     def __init__(self, db: Database, rows, actor_id: int):
@@ -134,6 +136,7 @@ class CommissionerMatchupActionsView(discord.ui.View):
         self.force_away.label = f"Force Win: {matchup['away_team']}"[:80]
         self.force_home.label = f"Force Win: {matchup['home_team']}"[:80]
         self.reopen_final.disabled = matchup["status"] not in FINAL_STATUSES
+        self.force_score.disabled = matchup["status"] not in FORCE_WIN_ACTIONS
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.actor_id:
@@ -314,6 +317,23 @@ class CommissionerMatchupActionsView(discord.ui.View):
             ),
             ephemeral=True,
         )
+
+    @discord.ui.button(
+        label="Set Force Win Score",
+        style=discord.ButtonStyle.primary,
+        row=3,
+    )
+    async def force_score(
+        self, interaction: discord.Interaction, _: discord.ui.Button
+    ) -> None:
+        matchup = await self.matchup()
+        if not matchup or matchup["status"] not in FORCE_WIN_ACTIONS:
+            await interaction.response.send_message(
+                "Only a finalized force win can have its score set here.", ephemeral=True
+            )
+            return
+        await interaction.response.send_modal(ForceWinScoreEditModal(self.db, matchup))
+
     async def _confirm_outcome(
         self, interaction: discord.Interaction, action: str
     ) -> None:
@@ -328,8 +348,9 @@ class CommissionerMatchupActionsView(discord.ui.View):
             "force_home": f"award a force win to {matchup['home_team']}",
             "fair_sim": "mark this matchup for a neutral fair simulation",
         }
+        hint = f"\n{FORCE_SCORE_HINT}" if action in FORCE_WIN_ACTIONS else ""
         await interaction.response.send_message(
-            f"Confirm: **{labels[action]}**?",
+            f"Confirm: **{labels[action]}**?{hint}",
             view=OutcomeConfirmationView(
                 self.db, self.matchup_id, action, interaction.user.id
             ),
@@ -344,16 +365,40 @@ class OutcomeConfirmationView(discord.ui.View):
         self.matchup_id = matchup_id
         self.action = action
         self.actor_id = actor_id
+        if action in FORCE_WIN_ACTIONS:
+            self.confirm.label = "Confirm Without Score"
+            self.confirm.style = discord.ButtonStyle.secondary
+        else:
+            self.remove_item(self.enter_score)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id == self.actor_id:
+            return True
+        await interaction.response.send_message(
+            "This confirmation belongs to another Commissioner.", ephemeral=True
+        )
+        return False
+
+    @discord.ui.button(label="Enter Score & Confirm", style=discord.ButtonStyle.danger)
+    async def enter_score(
+        self, interaction: discord.Interaction, _: discord.ui.Button
+    ) -> None:
+        matchup = await self.db.fetchone(
+            "SELECT * FROM matchups WHERE id=?", (self.matchup_id,)
+        )
+        if not matchup or matchup["status"] in FINAL_STATUSES:
+            await interaction.response.send_message(
+                "This matchup has already been finalized.", ephemeral=True
+            )
+            return
+        await interaction.response.send_modal(
+            ForceWinConfirmModal(self.db, matchup, self.action)
+        )
 
     @discord.ui.button(label="Confirm Decision", style=discord.ButtonStyle.danger)
     async def confirm(
         self, interaction: discord.Interaction, button: discord.ui.Button
     ) -> None:
-        if interaction.user.id != self.actor_id:
-            await interaction.response.send_message(
-                "This confirmation belongs to another Commissioner.", ephemeral=True
-            )
-            return
         await interaction.response.defer()
         matchup = await self.db.fetchone(
             "SELECT * FROM matchups WHERE id=?", (self.matchup_id,)
@@ -377,11 +422,197 @@ class OutcomeConfirmationView(discord.ui.View):
                 content="Another Commissioner already handled this matchup.", view=None
             )
             return
-        button.disabled = True
-        await interaction.edit_original_response(
-            content=f"Confirmed: **{outcome_description(matchup, self.action)}**",
-            view=self,
+        later = (
+            "\nTo add the score later: `/week` → select this matchup → **Set Force Win Score**."
+            if self.action in FORCE_WIN_ACTIONS else ""
         )
+        updated = await self.db.fetchone(
+            "SELECT * FROM matchups WHERE id=?", (self.matchup_id,)
+        )
+        await interaction.edit_original_response(
+            content=f"Confirmed: **{outcome_description(updated, self.action)}**{later}",
+            view=None,
+        )
+
+
+FORCE_SCORE_HINT = "You can enter the final score with it, or confirm without one."
+
+
+def parse_force_score(
+    matchup, action: str, away_text: str, home_text: str
+) -> tuple[int, int] | None:
+    """Validate a force-win score; both blank means no score. Raises ValueError."""
+    away_text, home_text = away_text.strip(), home_text.strip()
+    if not away_text and not home_text:
+        return None
+    if not away_text or not home_text:
+        raise ValueError("Enter both scores, or leave both blank for no score.")
+    if not all(text.isascii() and text.isdigit() for text in (away_text, home_text)):
+        raise ValueError("Scores must be whole numbers of 0 or more.")
+    away_score, home_score = int(away_text), int(home_text)
+    winner, winning, losing = (
+        (matchup["away_team"], away_score, home_score)
+        if action == "force_away"
+        else (matchup["home_team"], home_score, away_score)
+    )
+    if winning <= losing:
+        raise ValueError(
+            f"{winner} is getting the force win, so its score must be the higher one."
+        )
+    return away_score, home_score
+
+
+def force_score_text(matchup, action: str) -> str | None:
+    """The recorded force-win score, or None when absent or contradicting the ruling."""
+    away_score, home_score = matchup["away_score"], matchup["home_score"]
+    if action not in FORCE_WIN_ACTIONS or away_score is None or home_score is None:
+        return None
+    if (away_score > home_score) != (action == "force_away") or away_score == home_score:
+        return None
+    return (
+        f"{matchup['away_team']} {away_score} - {home_score} {matchup['home_team']}"
+    )
+
+
+class ForceWinScoreModal(discord.ui.Modal):
+    """Score entry shared by every force-win path; subclasses apply the result."""
+
+    def __init__(self, db: Database, matchup, action: str, *, title: str, required: bool = False):
+        super().__init__(
+            title=title,
+            timeout=600,
+            custom_id=f"leaguebot:forcewin:score:{matchup['id']}",
+        )
+        self.db = db
+        self.matchup_id = matchup["id"]
+        self.action = action
+        prefill = force_score_text(matchup, action) is not None
+        self.away_score, self.home_score = (
+            discord.ui.TextInput(
+                custom_id=f"leaguebot:forcewin:{side}-score",
+                default=str(matchup[f"{side}_score"]) if prefill else None,
+                placeholder="Enter the final score" if required else "Leave both blank for no score",
+                required=required,
+                max_length=3,
+            )
+            for side in ("away", "home")
+        )
+        for side, field in (("away", self.away_score), ("home", self.home_score)):
+            won = action == f"force_{side}"
+            name = matchup[f"{side}_team"]
+            suffix = " score (winner)" if won else " score"
+            self.add_item(discord.ui.Label(
+                text=name[:45 - len(suffix)] + suffix, component=field
+            ))
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        matchup = await self.db.fetchone(
+            "SELECT * FROM matchups WHERE id=?", (self.matchup_id,)
+        )
+        if not matchup:
+            await interaction.response.send_message(
+                "This matchup no longer exists.", ephemeral=True
+            )
+            return
+        settings = await self.db.settings(matchup["guild_id"])
+        if not await is_commissioner(interaction, settings):
+            await interaction.response.send_message(
+                "Only a Commissioner can decide force wins.", ephemeral=True
+            )
+            return
+        try:
+            scores = parse_force_score(
+                matchup, self.action, str(self.away_score), str(self.home_score)
+            )
+        except ValueError as exc:
+            await interaction.response.send_message(
+                f"{exc} Nothing was saved; press the button to try again.", ephemeral=True
+            )
+            return
+        await self.save(interaction, matchup, scores)
+
+    async def save(self, interaction, matchup, scores: tuple[int, int] | None) -> None:
+        raise NotImplementedError
+
+
+class ForceWinConfirmModal(ForceWinScoreModal):
+    def __init__(self, db: Database, matchup, action: str):
+        super().__init__(db, matchup, action, title="Confirm Force Win")
+
+    async def save(self, interaction, matchup, scores) -> None:
+        await interaction.response.defer()
+        if not await finalize_commissioner_outcome(
+            interaction, self.db, matchup, self.action, scores
+        ):
+            await interaction.edit_original_response(
+                content="Another Commissioner already handled this matchup.", view=None
+            )
+            return
+        updated = await self.db.fetchone(
+            "SELECT * FROM matchups WHERE id=?", (self.matchup_id,)
+        )
+        await interaction.edit_original_response(
+            content=f"Confirmed: **{outcome_description(updated, self.action)}**", view=None
+        )
+
+
+class ForceWinScoreEditModal(ForceWinScoreModal):
+    """Set or correct the score of a force win that is already official."""
+
+    def __init__(self, db: Database, matchup):
+        super().__init__(
+            db, matchup, matchup["status"], title="Set Force Win Score", required=True
+        )
+
+    async def save(self, interaction, matchup, scores) -> None:
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        if scores is None or not await set_force_win_score(
+            self.db, matchup, self.action, scores
+        ):
+            await interaction.edit_original_response(
+                content="The matchup changed before this score was saved. Reopen `/week` and try again."
+            )
+            return
+        updated = await self.db.fetchone(
+            "SELECT * FROM matchups WHERE id=?", (self.matchup_id,)
+        )
+        await self.db.audit(
+            matchup["guild_id"],
+            interaction.user.id,
+            "force_win_score_set",
+            target_type="matchup",
+            target_id=str(self.matchup_id),
+            details={
+                "old_away_score": matchup["away_score"],
+                "old_home_score": matchup["home_score"],
+                "away_score": scores[0],
+                "home_score": scores[1],
+            },
+        )
+        await send_audit_notice(
+            interaction,
+            updated,
+            "Force Win Score Set",
+            f"{outcome_description(updated, self.action)}\nSet by <@{interaction.user.id}>.",
+        )
+        await publish_outcome(interaction.client, updated, self.action, announce=False)
+        await interaction.edit_original_response(
+            content=f"Score saved: **{force_score_text(updated, self.action)}**."
+        )
+
+
+async def set_force_win_score(
+    db: Database, matchup, action: str, scores: tuple[int, int]
+) -> bool:
+    """Record a score on a final force win without touching standings or XP."""
+    async with db.connect() as conn:
+        cursor = await conn.execute(
+            """UPDATE matchups SET away_score=?,home_score=?,updated_at=?
+               WHERE id=? AND status=?""",
+            (*scores, iso_now(), matchup["id"], action),
+        )
+        await conn.commit()
+    return cursor.rowcount == 1
 
 
 class ReopenFinalConfirmationView(discord.ui.View):
@@ -495,27 +726,34 @@ class AdvanceWeekConfirmationView(discord.ui.View):
 
 
 async def finalize_commissioner_outcome(
-    interaction: discord.Interaction, db: Database, matchup, action: str
+    interaction: discord.Interaction,
+    db: Database,
+    matchup,
+    action: str,
+    scores: tuple[int, int] | None = None,
 ) -> bool:
     """Apply a force win / fair sim and publish it everywhere. False if already final."""
-    applied = await apply_commissioner_outcome(db, matchup, action, interaction.user.id)
+    applied = await apply_commissioner_outcome(
+        db, matchup, action, interaction.user.id, scores
+    )
     if not applied:
         return False
+    updated = await db.fetchone("SELECT * FROM matchups WHERE id=?", (matchup["id"],))
     await db.audit(
         matchup["guild_id"],
         interaction.user.id,
         action,
         target_type="matchup",
         target_id=str(matchup["id"]),
+        details={"away_score": scores[0], "home_score": scores[1]} if scores else None,
     )
     await send_audit_notice(
         interaction,
-        matchup,
+        updated,
         "Commissioner Matchup Decision",
-        outcome_description(matchup, action),
+        outcome_description(updated, action),
     )
-    await publish_outcome(interaction.client, matchup, action)
-    updated = await db.fetchone("SELECT * FROM matchups WHERE id=?", (matchup["id"],))
+    await publish_outcome(interaction.client, updated, action)
     from .weekly_content import publish_weekly_recap
     await publish_weekly_recap(
         interaction.client, db, updated["guild_id"], updated["season"],
@@ -525,20 +763,33 @@ async def finalize_commissioner_outcome(
 
 
 async def apply_commissioner_outcome(
-    db: Database, matchup, action: str, actor_id: int
+    db: Database,
+    matchup,
+    action: str,
+    actor_id: int,
+    scores: tuple[int, int] | None = None,
 ) -> bool:
     now = iso_now()
+    # A force win always overwrites the score: a rejected or pending submission may
+    # have left one that contradicts the ruling. It must change in the same
+    # statement as the status, because the website event trigger reads both.
+    score_sql, score_values = "", ()
+    if action in FORCE_WIN_ACTIONS:
+        score_sql, score_values = "away_score=?,home_score=?,", scores or (None, None)
     async with db.connect() as conn:
         cursor = await conn.execute(
-            """UPDATE matchups SET status=?, result_reviewed_by=?,
+            f"""UPDATE matchups SET {score_sql}status=?, result_reviewed_by=?,
                result_reviewed_at=?, result_review_note=?, updated_at=?
                WHERE id=? AND status NOT IN ('complete','force_home','force_away','fair_sim')""",
-            (action, actor_id, now, action.replace("_", " ").title(), now, matchup["id"]),
+            (
+                *score_values, action, actor_id, now,
+                action.replace("_", " ").title(), now, matchup["id"],
+            ),
         )
         if cursor.rowcount != 1:
             await conn.rollback()
             return False
-        if action in ("force_away", "force_home"):
+        if action in FORCE_WIN_ACTIONS:
             for team_name in (matchup["away_team"], matchup["home_team"]):
                 await conn.execute(
                     """INSERT INTO teams (guild_id,season,name) VALUES (?,?,?)
@@ -698,7 +949,14 @@ def commissioner_matchup_embed(matchup) -> discord.Embed:
         value=status_label(matchup["status"], matchup["deadline_at"]),
         inline=False,
     )
-    if matchup["away_score"] is not None and matchup["home_score"] is not None:
+    if matchup["status"] in FORCE_WIN_ACTIONS:
+        embed.add_field(
+            name="Force Win Score",
+            value=force_score_text(matchup, matchup["status"])
+            or "Not entered. Press **Set Force Win Score** to add it.",
+            inline=False,
+        )
+    elif matchup["away_score"] is not None and matchup["home_score"] is not None:
         embed.add_field(
             name="Submitted Score",
             value=f"{matchup['away_team']} {matchup['away_score']} - "
@@ -717,10 +975,11 @@ def commissioner_matchup_embed(matchup) -> discord.Embed:
 
 
 def outcome_description(matchup, action: str) -> str:
-    if action == "force_away":
-        return f"Force win awarded to {matchup['away_team']}."
-    if action == "force_home":
-        return f"Force win awarded to {matchup['home_team']}."
+    if action in FORCE_WIN_ACTIONS:
+        side = action.removeprefix("force_")
+        text = f"Force win awarded to {matchup[f'{side}_team']}."
+        score = force_score_text(matchup, action)
+        return f"{text} Final score: {score}." if score else text
     return "Matchup marked for a neutral fair simulation."
 
 
@@ -746,7 +1005,10 @@ async def send_audit_notice(
             pass
 
 
-async def publish_outcome(client: discord.Client, matchup, action: str) -> None:
+async def publish_outcome(
+    client: discord.Client, matchup, action: str, *, announce: bool = True
+) -> None:
+    """Publish a ruling; announce=False only updates the posts already made."""
     guild = client.get_guild(matchup["guild_id"])
     if guild is None:
         return
@@ -767,7 +1029,7 @@ async def publish_outcome(client: discord.Client, matchup, action: str) -> None:
             await message.edit(embed=embed, view=None)
         except (discord.NotFound, discord.Forbidden, discord.HTTPException):
             pass
-    if isinstance(channel, discord.TextChannel):
+    if announce and isinstance(channel, discord.TextChannel):
         try:
             await channel.send(embed=embed)
         except (discord.Forbidden, discord.HTTPException):
@@ -795,5 +1057,6 @@ async def publish_outcome(client: discord.Client, matchup, action: str) -> None:
                 )
             except (discord.Forbidden, discord.HTTPException):
                 pass
-    from .channel_workflow import lock_matchup_channel
-    await lock_matchup_channel(client.db, guild, matchup)
+    if announce:
+        from .channel_workflow import lock_matchup_channel
+        await lock_matchup_channel(client.db, guild, matchup)

@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 import discord
 import pytest
 
-from leaguebot import force_win_ui, guild_health
+from leaguebot import commissioner_ui, force_win_ui, guild_health
 from leaguebot.availability_ui import open_force_request
 from leaguebot.channel_workflow import create_week_matchup_channels, matchup_channel_embed
 from leaguebot.db import Database
@@ -237,6 +237,11 @@ async def test_commissioner_card_click_asks_for_confirmation(tmp_path, monkeypat
     assert kwargs["view"].action == "force_away"
 
 
+def _fill(modal, away, home):
+    modal.away_score._value = away
+    modal.home_score._value = home
+
+
 async def _open_request(db, matchup_id, side="home", user_id=20):
     matchup = await db.fetchone("SELECT * FROM matchups WHERE id=?", (matchup_id,))
     audit = SimpleNamespace(send=AsyncMock())
@@ -258,11 +263,21 @@ async def test_approve_finalizes_force_win_once(tmp_path, monkeypatch):
 
     monkeypatch.setattr(weekly_content, "publish_weekly_recap", AsyncMock())
 
+    monkeypatch.setattr(commissioner_ui, "is_commissioner", AsyncMock(return_value=True))
+
     first = _interaction(db, user_id=99)
     await ForceWinDecisionButton("approve", case_id).callback(first)
+    modal = first.response.send_modal.call_args.args[0]
+    # Nothing is decided until the score form is submitted.
+    assert (await open_force_request(db, matchup_id)) is not None
+    _fill(modal, "17", "24")
+    submit = _interaction(db, user_id=99)
+    await modal.on_submit(submit)
+    assert "Vikings 17 - 24 49ers" in submit.edit_original_response.call_args.kwargs["content"]
 
     matchup = await db.fetchone("SELECT * FROM matchups WHERE id=?", (matchup_id,))
     assert matchup["status"] == "force_home"
+    assert (matchup["away_score"], matchup["home_score"]) == (17, 24)
     home = await db.fetchone("SELECT * FROM teams WHERE name='49ers'")
     assert (home["wins"], home["losses"]) == (1, 0)
     case = await db.fetchone("SELECT * FROM matchup_cases WHERE id=?", (case_id,))
@@ -303,3 +318,146 @@ async def test_non_commissioner_cannot_decide(tmp_path, monkeypatch):
 
     assert "Only a Commissioner" in interaction.response.send_message.call_args.args[0]
     assert (await open_force_request(db, matchup_id)) is not None
+
+
+# --- force-win scores ------------------------------------------------------
+
+@pytest.fixture
+def quiet(monkeypatch):
+    """Commissioner access, with every Discord post stubbed out."""
+    import leaguebot.weekly_content as weekly_content
+
+    publish = AsyncMock()
+    monkeypatch.setattr(commissioner_ui, "is_commissioner", AsyncMock(return_value=True))
+    monkeypatch.setattr(force_win_ui, "is_commissioner", AsyncMock(return_value=True))
+    monkeypatch.setattr(commissioner_ui, "send_audit_notice", AsyncMock())
+    monkeypatch.setattr(commissioner_ui, "publish_outcome", publish)
+    monkeypatch.setattr(weekly_content, "publish_weekly_recap", AsyncMock())
+    return publish
+
+
+async def _row(db, matchup_id):
+    return await db.fetchone("SELECT * FROM matchups WHERE id=?", (matchup_id,))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("away,home,expected", [
+    ("", "", None), (" 21 ", "14", (21, 14)), ("7", "0", (7, 0)),
+])
+async def test_force_score_accepts_winner_or_blank(tmp_path, away, home, expected):
+    db = await _db(tmp_path)
+    matchup = await _row(db, await _matchup(db))
+    assert commissioner_ui.parse_force_score(matchup, "force_away", away, home) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("away,home", [
+    ("14", "21"), ("7", "7"), ("7", ""), ("", "7"), ("-1", "-3"), ("x", "1"),
+])
+async def test_force_score_rejects_loser_leading_or_bad_input(tmp_path, away, home):
+    db = await _db(tmp_path)
+    matchup = await _row(db, await _matchup(db))
+    with pytest.raises(ValueError):
+        commissioner_ui.parse_force_score(matchup, "force_away", away, home)
+
+
+@pytest.mark.asyncio
+async def test_commissioner_can_force_win_with_score(tmp_path, quiet):
+    db = await _db(tmp_path)
+    matchup_id = await _matchup(db)
+    click = _interaction(db, user_id=99)
+    await MatchupForceWinButton("away", matchup_id).callback(click)
+    view = click.response.send_message.call_args.kwargs["view"]
+    assert [b.label for b in view.children] == ["Enter Score & Confirm", "Confirm Without Score"]
+
+    opened = _interaction(db, user_id=99)
+    await view.enter_score.callback(opened)
+    modal = opened.response.send_modal.call_args.args[0]
+
+    _fill(modal, "3", "10")  # the losing side leads
+    bad = _interaction(db, user_id=99)
+    await modal.on_submit(bad)
+    assert "must be the higher one" in bad.response.send_message.call_args.args[0]
+    assert (await _row(db, matchup_id))["status"] == "waiting"
+
+    _fill(modal, "28", "10")
+    await modal.on_submit(_interaction(db, user_id=99))
+    row = await _row(db, matchup_id)
+    assert (row["status"], row["away_score"], row["home_score"]) == ("force_away", 28, 10)
+    published = quiet.await_args.args[1]
+    assert "Vikings 28 - 10 49ers" in commissioner_ui.outcome_description(published, "force_away")
+    # Points stay out of career totals, so reopening reverses cleanly.
+    career = await db.fetchone("SELECT * FROM career_profiles WHERE user_id=10")
+    assert (career["wins"], career["points_for"]) == (1, 0)
+
+
+@pytest.mark.asyncio
+async def test_force_win_without_score_clears_stale_submission(tmp_path, quiet):
+    db = await _db(tmp_path)
+    matchup_id = await _matchup(db)
+    await db.execute("UPDATE matchups SET away_score=30,home_score=3 WHERE id=?", (matchup_id,))
+
+    view = commissioner_ui.OutcomeConfirmationView(db, matchup_id, "force_home", 99)
+    await view.confirm.callback(_interaction(db, user_id=99))
+
+    row = await _row(db, matchup_id)
+    assert row["status"] == "force_home"
+    assert row["away_score"] is None and row["home_score"] is None
+
+
+@pytest.mark.asyncio
+async def test_score_can_be_added_after_force_win_is_final(tmp_path, quiet):
+    db = await _db(tmp_path)
+    matchup_id = await _matchup(db)
+    waiting = await _row(db, matchup_id)
+    assert commissioner_ui.CommissionerMatchupActionsView(db, waiting, 99).force_score.disabled
+    await commissioner_ui.apply_commissioner_outcome(db, waiting, "force_home", 99)
+
+    view = commissioner_ui.CommissionerMatchupActionsView(db, await _row(db, matchup_id), 99)
+    assert not view.force_score.disabled
+    opened = _interaction(db, user_id=99)
+    await view.force_score.callback(opened)
+    modal = opened.response.send_modal.call_args.args[0]
+    _fill(modal, "13", "20")
+    await modal.on_submit(_interaction(db, user_id=99))
+
+    row = await _row(db, matchup_id)
+    assert (row["status"], row["away_score"], row["home_score"]) == ("force_home", 13, 20)
+    assert quiet.await_args.kwargs == {"announce": False}
+    home = await db.fetchone("SELECT * FROM teams WHERE name='49ers'")
+    assert (home["wins"], home["losses"]) == (1, 0)
+
+    # A form left open across a reopen must not write to the live matchup.
+    assert await commissioner_ui.reopen_final_matchup(db, row, 99)
+    late = _interaction(db, user_id=99)
+    await modal.on_submit(late)
+    assert (await _row(db, matchup_id))["home_score"] is None
+    assert "changed before" in late.edit_original_response.call_args.kwargs["content"]
+
+
+@pytest.mark.asyncio
+async def test_approval_form_is_ignored_after_denial(tmp_path, quiet):
+    db = await _db(tmp_path)
+    matchup_id = await _matchup(db)
+    case_id = await _open_request(db, matchup_id)
+    opened = _interaction(db, user_id=99)
+    await ForceWinDecisionButton("approve", case_id).callback(opened)
+    modal = opened.response.send_modal.call_args.args[0]
+    await ForceWinDecisionButton("deny", case_id).callback(_interaction(db, user_id=98))
+
+    _fill(modal, "", "")
+    late = _interaction(db, user_id=99)
+    await modal.on_submit(late)
+    assert (await _row(db, matchup_id))["status"] == "waiting"
+    assert "Already handled" in late.edit_original_response.call_args.kwargs["content"]
+
+
+@pytest.mark.asyncio
+async def test_website_event_includes_force_win_score(tmp_path):
+    db = await _db(tmp_path)
+    matchup_id = await _matchup(db)
+    await commissioner_ui.apply_commissioner_outcome(
+        db, await _row(db, matchup_id), "force_away", 99, (28, 10)
+    )
+    event = await db.fetchone("SELECT * FROM web_events WHERE kind='force_away'")
+    assert event["body"] == "28 – 10"

@@ -3,7 +3,7 @@
 Team owners request a force win for their own team; the request opens a
 matchup case and pings commissioners in audit with persistent Approve/Deny
 buttons. Commissioners clicking the card buttons get the usual confirmation
-and the ruling is applied immediately.
+and the ruling is applied immediately. Both paths offer an optional score.
 """
 from __future__ import annotations
 
@@ -19,6 +19,13 @@ from .availability_ui import (
     open_force_request,
 )
 from .checks import is_commissioner
+from .commissioner_ui import (
+    FORCE_SCORE_HINT,
+    ForceWinScoreModal,
+    OutcomeConfirmationView,
+    finalize_commissioner_outcome,
+    force_score_text,
+)
 from .db import Database
 from .guild_health import AUDIT_CHANNEL_MISSING
 from .helpers import FINAL_STATUSES
@@ -95,10 +102,8 @@ class MatchupForceWinButton(
         winner = _winner(matchup, self.side)
 
         if await is_commissioner(interaction, settings):
-            from .commissioner_ui import OutcomeConfirmationView
-
             await interaction.response.send_message(
-                f"Confirm: **award a force win to {winner}**?",
+                f"Confirm: **award a force win to {winner}**?\n{FORCE_SCORE_HINT}",
                 view=OutcomeConfirmationView(
                     db, matchup["id"], SIDE_ACTION[self.side], interaction.user.id
                 ),
@@ -251,6 +256,17 @@ class ForceWinDecisionButton(
                 "Only a Commissioner can decide force-win requests.", ephemeral=True
             )
             return
+        if case["status"] == "open" and self.action == "approve":
+            matchup = await db.fetchone(
+                "SELECT * FROM matchups WHERE id=?", (case["matchup_id"],)
+            )
+            if matchup and matchup["status"] not in FINAL_STATUSES:
+                # Opening a modal must be the first response, so approval
+                # finishes in ForceWinApprovalModal.
+                await interaction.response.send_modal(
+                    ForceWinApprovalModal(db, matchup, case)
+                )
+                return
         await interaction.response.defer()
         if case["status"] != "open":
             await _close_audit_card(interaction, self.case_id, "Already handled.")
@@ -262,26 +278,7 @@ class ForceWinDecisionButton(
             await _close_case(db, case["id"], interaction.user.id, "Matchup already final")
             await _close_audit_card(interaction, self.case_id, "Matchup was already final; request closed.")
             return
-        if self.action == "approve":
-            await self._approve(interaction, db, case, matchup)
-        else:
-            await self._deny(interaction, db, case, matchup)
-
-    async def _approve(self, interaction, db: Database, case, matchup) -> None:
-        from .commissioner_ui import finalize_commissioner_outcome
-
-        action = FORCE_REQUEST_KINDS[case["kind"]]
-        applied = await finalize_commissioner_outcome(interaction, db, matchup, action)
-        if not applied:
-            await _close_audit_card(interaction, self.case_id, "Another Commissioner already handled this matchup.")
-            return
-        side = "home" if action == "force_home" else "away"
-        await _close_audit_card(
-            interaction,
-            self.case_id,
-            f"✅ Approved by <@{interaction.user.id}> — force win awarded to "
-            f"**{_winner(matchup, side)}**.",
-        )
+        await self._deny(interaction, db, case, matchup)
 
     async def _deny(self, interaction, db: Database, case, matchup) -> None:
         if not await _claim_case(db, case["id"]):
@@ -310,6 +307,44 @@ class ForceWinDecisionButton(
             except (discord.Forbidden, discord.HTTPException):
                 pass
         await _close_audit_card(interaction, self.case_id, f"❌ Denied by <@{interaction.user.id}>.")
+
+
+class ForceWinApprovalModal(ForceWinScoreModal):
+    """Approve an owner's request, with an optional final score."""
+
+    def __init__(self, db: Database, matchup, case):
+        super().__init__(
+            db, matchup, FORCE_REQUEST_KINDS[case["kind"]], title="Approve Force Win"
+        )
+        self.case_id = case["id"]
+
+    async def save(self, interaction, matchup, scores) -> None:
+        await interaction.response.defer()
+        case = await self.db.fetchone(
+            "SELECT status FROM matchup_cases WHERE id=?", (self.case_id,)
+        )
+        # The request may have been denied while this form was open.
+        if not case or case["status"] != "open":
+            await _close_audit_card(interaction, self.case_id, "Already handled.")
+            return
+        if not await finalize_commissioner_outcome(
+            interaction, self.db, matchup, self.action, scores
+        ):
+            await _close_audit_card(
+                interaction, self.case_id, "Another Commissioner already handled this matchup."
+            )
+            return
+        updated = await self.db.fetchone(
+            "SELECT * FROM matchups WHERE id=?", (self.matchup_id,)
+        )
+        score = force_score_text(updated, self.action)
+        await _close_audit_card(
+            interaction,
+            self.case_id,
+            f"✅ Approved by <@{interaction.user.id}> — force win awarded to "
+            f"**{_winner(matchup, self.action.removeprefix('force_'))}**."
+            + (f" Final score: **{score}**." if score else ""),
+        )
 
 
 async def _close_audit_card(
